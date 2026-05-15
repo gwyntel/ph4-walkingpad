@@ -1,0 +1,16 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "KingSmith Treadmill",
+        "description": "Select your KingSmith treadmill device.",
+        "data": {
+          "address": "Device"
+        }
+      }
+    },
+    "abort": {
+      "no_devices_found": "No KingSmith treadmills found nearby."
+    }
+  }
+}

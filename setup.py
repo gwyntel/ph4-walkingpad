@@ -1,6 +1,6 @@
 from setuptools import find_packages, setup
 
-version = "1.0.2"
+version = "1.1.0"
 
 # Please update tox.ini when modifying dependency version requirements
 install_requires = [
@@ -46,23 +46,22 @@ except (IOError, ImportError):
 setup(
     name="ph4-walkingpad",
     version=version,
-    description="Walkingpad A1 controller via Bluetooth LE",
+    description="Walkingpad A1 / KingSmith FTMS treadmill controller via Bluetooth LE",
     long_description=long_description,
-    url="https://github.com/ph4r05/ph4-walkingpad",
+    long_description_content_type="text/markdown",
+    url="https://github.com/gwyntel/ph4-walkingpad",
     author="Dusan Klinec",
     author_email="dusan.klinec@gmail.com",
     license="MIT",
     classifiers=[
-        "Development Status :: 3 - Alpha",
+        "Development Status :: 4 - Beta",
         "Intended Audience :: Developers",
         "Programming Language :: Python",
-        "Programming Language :: Python :: 2",
-        "Programming Language :: Python :: 2.6",
-        "Programming Language :: Python :: 2.7",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.3",
-        "Programming Language :: Python :: 3.4",
-        "Programming Language :: Python :: 3.5",
+        "Programming Language :: Python :: 3.9",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
     ],
     packages=find_packages(),
     include_package_data=True,
@@ -75,6 +74,7 @@ setup(
         "console_scripts": [
             "ph4-walkingpad-ctl = ph4_walkingpad.main:main",
             "ph4-cal = ph4_walkingpad.cal:main",
+            "ksfit-ctl = ph4_walkingpad.ksfit_cli:main",
         ],
     },
 )
