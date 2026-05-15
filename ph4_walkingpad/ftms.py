@@ -27,23 +27,32 @@ logger = logging.getLogger(__name__)
 # =============================================================================
 
 FTMS_SERVICE_UUID = "00001826-0000-1000-8000-00805f9b34fb"
-FTMS_CONTROL_POINT_UUID = "00002ad9-0000-1000-8000-00805f9b34fb"  # write
-FTMS_CONTROL_RESPONSE_UUID = "00002ad2-0000-1000-8000-00805f9b34fb"  # notify
-TREADMILL_DATA_UUID = "00002acc-0000-1000-8000-00805f9b34fb"  # notify
-TRAINING_STATUS_UUID = "00002ad3-0000-1000-8000-00805f9b34fb"  # notify
-FITNESS_MACHINE_STATUS_UUID = "00002ad4-0000-1000-8000-00805f9b34fb"  # notify
+FTMS_CONTROL_POINT_UUID = "00002ad9-0000-1000-8000-00805f9b34fb"  # indicate + write (uses indication for responses)
+FTMS_CONTROL_RESPONSE_UUID = "00002ad2-0000-1000-8000-00805f9b34fb"  # notify (may not exist on all devices)
+FITNESS_MACHINE_FEATURE_UUID = "00002acc-0000-1000-8000-00805f9b34fb"  # read (capability flags, NOT data!)
+TREADMILL_DATA_UUID = "00002acd-0000-1000-8000-00805f9b34fb"  # notify (actual treadmill data stream)
+TRAINING_STATUS_UUID = "00002ad3-0000-1000-8000-00805f9b34fb"  # notify + read
+FITNESS_MACHINE_STATUS_UUID = "00002ada-0000-1000-8000-00805f9b34fb"  # notify + read (NOT 2ad4!)
+SUPPORTED_SPEED_RANGE_UUID = "00002ad4-0000-1000-8000-00805f9b34fb"  # read (speed range, NOT status!)
+SUPPORTED_INCLINATION_RANGE_UUID = "00002ad5-0000-1000-8000-00805f9b34fb"  # read
 FIRMWARE_VERSION_UUID = "00002a28-0000-1000-8000-00805f9b34fb"  # read
 MANUFACTURER_NAME_UUID = "00002a29-0000-1000-8000-00805f9b34fb"  # read
 
 # KingSmith supplement service — proprietary extensions for child lock,
 # auto-stop, max speed limit, etc. Not part of the FTMS spec.
-SUPPLEMENT_SERVICE_UUID = "0000fdf0-0000-1000-8000-00805f9b34fb"
-SUPPLEMENT_WRITE_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"
-SUPPLEMENT_NOTIFY_UUID = "0000fff2-0000-1000-8000-00805f9b34fb"
+# NOTE: On MC11, 0xfff1 is NOTIFY and 0xfff2 is WRITE (reversed from spec assumption!)
+SUPPLEMENT_SERVICE_UUID = "0000fff0-0000-1000-8000-00805f9b34fb"
+SUPPLEMENT_NOTIFY_UUID = "0000fff1-0000-1000-8000-00805f9b34fb"  # notify
+SUPPLEMENT_WRITE_UUID = "0000fff2-0000-1000-8000-00805f9b34fb"  # write-without-response
 
-# Alternative custom supplement UUIDs found on some devices
-SUPPLEMENT_WRITE_UUID_ALT = "24e2521c-f63b-48ed-85be-c5330b00fdf7"
-SUPPLEMENT_NOTIFY_UUID_ALT = "24e2521c-f63b-48ed-85be-c5330d00fdf7"
+# Alternative custom supplement UUIDs found on some MC11 units
+SUPPLEMENT_NOTIFY_UUID_ALT = "24e2521c-f63b-48ed-85be-c5330b00fdf7"  # notify
+SUPPLEMENT_WRITE_UUID_ALT = "24e2521c-f63b-48ed-85be-c5330d00fdf7"  # write + write-without-response
+
+# Vendor-specific service (0xffc0) found on MC11
+VENDOR_SERVICE_UUID = "0000ffc0-0000-1000-8000-00805f9b34fb"
+VENDOR_NOTIFY_UUID = "0000ffc1-0000-1000-8000-00805f9b34fb"  # notify
+VENDOR_WRITE_UUID = "0000ffc2-0000-1000-8000-00805f9b34fb"  # write-without-response
 
 # Standard services used during scanning
 GENERIC_ACCESS_UUID = "00001800-0000-1000-8000-00805f9b34fb"
@@ -496,8 +505,11 @@ class FtmsController:
         self._treadmill_data_char = None
         self._training_status_char = None
         self._fitness_machine_status_char = None
+        self._feature_char = None
         self._supplement_write_char = None
         self._supplement_notify_char = None
+        self._vendor_write_char = None
+        self._vendor_notify_char = None
 
         # Device info
         self.firmware_version: Optional[str] = None
@@ -549,41 +561,58 @@ class FtmsController:
 
     async def _discover_services(self):
         """Discover BLE services and bind characteristics."""
+        self._feature_char = None
         for service in self.client.services:
             logger.debug("[Service] %s: %s", service.uuid, service.description)
             for char in service.characteristics:
-                logger.debug("  [Char] %s props=%s", char.uuid, ",".join(char.properties))
+                props = ",".join(char.properties)
+                logger.debug("  [Char] %s props=[%s]", char.uuid, props)
 
                 # FTMS service characteristics
                 if char.uuid.startswith("00002ad9"):
                     self._control_point_char = char
-                    logger.info("Found FTMS Control Point (write): %s", char.uuid)
+                    logger.info("Found FTMS Control Point (indicate+write): %s", char.uuid)
                 elif char.uuid.startswith("00002ad2"):
                     self._control_response_char = char
                     logger.info("Found FTMS Control Response (notify): %s", char.uuid)
                 elif char.uuid.startswith("00002acc"):
+                    # 0x2acc is Fitness Machine Feature (read-only) on MC11, NOT data!
+                    self._feature_char = char
+                    logger.info("Found Fitness Machine Feature (read): %s", char.uuid)
+                elif char.uuid.startswith("00002acd"):
+                    # 0x2acd is the actual Treadmill Data (notify) on MC11
                     self._treadmill_data_char = char
                     logger.info("Found Treadmill Data (notify): %s", char.uuid)
                 elif char.uuid.startswith("00002ad3"):
                     self._training_status_char = char
-                    logger.info("Found Training Status (notify): %s", char.uuid)
-                elif char.uuid.startswith("00002ad4"):
+                    logger.info("Found Training Status (notify+read): %s", char.uuid)
+                elif char.uuid.startswith("00002ada"):
+                    # 0x2ada is Fitness Machine Status on MC11 (NOT 2ad4 which is speed range)
                     self._fitness_machine_status_char = char
-                    logger.info("Found Fitness Machine Status (notify): %s", char.uuid)
+                    logger.info("Found Fitness Machine Status (notify+read): %s", char.uuid)
 
                 # Supplement service characteristics
+                # On MC11: 0xfff1=NOTIFY, 0xfff2=WRITE (opposite of typical convention!)
                 elif char.uuid.startswith("0000fff1"):
-                    self._supplement_write_char = char
-                    logger.info("Found Supplement Write: %s", char.uuid)
-                elif char.uuid.startswith("0000fff2"):
                     self._supplement_notify_char = char
                     logger.info("Found Supplement Notify: %s", char.uuid)
-                elif char.uuid == SUPPLEMENT_WRITE_UUID_ALT:
+                elif char.uuid.startswith("0000fff2"):
                     self._supplement_write_char = char
-                    logger.info("Found Supplement Write (alt): %s", char.uuid)
+                    logger.info("Found Supplement Write: %s", char.uuid)
                 elif char.uuid == SUPPLEMENT_NOTIFY_UUID_ALT:
                     self._supplement_notify_char = char
                     logger.info("Found Supplement Notify (alt): %s", char.uuid)
+                elif char.uuid == SUPPLEMENT_WRITE_UUID_ALT:
+                    self._supplement_write_char = char
+                    logger.info("Found Supplement Write (alt): %s", char.uuid)
+
+                # Vendor-specific service
+                elif char.uuid.startswith("0000ffc1"):
+                    self._vendor_notify_char = char
+                    logger.info("Found Vendor Notify: %s", char.uuid)
+                elif char.uuid.startswith("0000ffc2"):
+                    self._vendor_write_char = char
+                    logger.info("Found Vendor Write: %s", char.uuid)
 
                 # Device info
                 elif char.uuid.startswith("00002a28"):
@@ -601,11 +630,26 @@ class FtmsController:
                     except Exception:
                         pass
 
+        # Read the Fitness Machine Feature to determine capabilities
+        if self._feature_char:
+            try:
+                feat_data = await self.client.read_gatt_char(self._feature_char.uuid)
+                logger.info("Fitness Machine Feature raw: %s", feat_data.hex())
+                # Bits indicate which features are supported (speed, incline, resistance, etc.)
+            except Exception as e:
+                logger.debug("Could not read Fitness Machine Feature: %s", e)
+
         # Subscribe to notifications
         await self._subscribe_notifications()
 
     async def _subscribe_notifications(self):
-        """Subscribe to all relevant notification characteristics."""
+        """Subscribe to all relevant notification/indication characteristics.
+
+        Note: FTMS Control Point (0x2ad9) uses indication, not notification.
+        Bleak's start_notify() handles both indications and notifications
+        transparently on macOS CoreBluetooth.
+        """
+        # Treadmill Data — the main data stream (0x2acd on MC11)
         if self._treadmill_data_char:
             try:
                 await self.client.start_notify(
@@ -615,7 +659,17 @@ class FtmsController:
             except Exception as e:
                 logger.warning("Failed to subscribe to Treadmill Data: %s", e)
 
-        if self._control_response_char:
+        # FTMS Control Point uses indication (0x2ad9 has indicate property)
+        # On Bleak, start_notify works for both notify and indicate on macOS
+        if self._control_point_char and "indicate" in self._control_point_char.properties:
+            try:
+                await self.client.start_notify(
+                    self._control_point_char.uuid, self._on_ftms_response
+                )
+                logger.info("Subscribed to FTMS Control Point indications")
+            except Exception as e:
+                logger.warning("Failed to subscribe to Control Point indications: %s", e)
+        elif self._control_response_char:
             try:
                 await self.client.start_notify(
                     self._control_response_char.uuid, self._on_ftms_response
@@ -641,6 +695,15 @@ class FtmsController:
                 logger.info("Subscribed to Supplement Data notifications")
             except Exception as e:
                 logger.warning("Failed to subscribe to Supplement Data: %s", e)
+
+        if self._vendor_notify_char:
+            try:
+                await self.client.start_notify(
+                    self._vendor_notify_char.uuid, self._on_vendor_data
+                )
+                logger.info("Subscribed to Vendor Data notifications")
+            except Exception as e:
+                logger.warning("Failed to subscribe to Vendor Data: %s", e)
 
     # -------------------------------------------------------------------------
     # Notification handlers
@@ -693,6 +756,10 @@ class FtmsController:
         """Handle supplement service notification."""
         logger.debug("Supplement data: %s", data.hex())
         # Future: parse supplement property responses here
+
+    def _on_vendor_data(self, sender, data: bytearray):
+        """Handle vendor-specific service notification (0xffc0/0xffc1)."""
+        logger.debug("Vendor data: %s", data.hex())
 
     # -------------------------------------------------------------------------
     # FTMS Control Point commands
